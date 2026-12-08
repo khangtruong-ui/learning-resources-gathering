@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 
 from vocab_gatherer.core.models import ExtractedTerm, TermType
 from vocab_gatherer.languages.base import normalize_nfkc
-from vocab_gatherer.languages.japanese.dictionary import JMdictStore, katakana_to_hiragana
+from vocab_gatherer.languages.japanese.dictionary import (
+    JMdictStore,
+    has_kanji,
+    is_katakana_only,
+    katakana_to_hiragana,
+)
 
 if TYPE_CHECKING:
     from sudachipy import Tokenizer
@@ -37,6 +42,8 @@ LEXICAL_CONTENT_POS0 = {"名詞", "動詞", "形容詞", "形状詞", "副詞"}
 
 TERM_PRIORITY: dict[TermType, int] = {"word": 1, "compound": 2, "phrase": 3}
 MAX_CHUNK_CHARS = 8000
+PERSONAL_HONORIFICS = {"さん", "くん", "君", "ちゃん", "たん", "っち", "ちん", "先輩", "氏"}
+TITLE_HONORIFICS = {"様", "さま", "殿"}
 
 
 def _is_valid_jp_token(surface: str, lemma: str) -> bool:
@@ -97,10 +104,53 @@ class JapaneseExtractor:
             return norm_form, reading
         return dict_form, reading
 
+    def _is_person_name_context(
+        self,
+        tokens_b: list[object],
+        prev_idx: int | None,
+        next_idx: int | None,
+        lemma: str,
+        pos: tuple[str, ...],
+    ) -> bool:
+        """Detect contextual person-name clues (honorifics, adjacent 人名, foreign name '・')."""
+        if pos[0] != "名詞":
+            return False
+
+        if next_idx is not None and 0 <= next_idx < len(tokens_b):
+            nxt = tokens_b[next_idx]
+            nxt_surf = nxt.surface()
+            nxt_pos = nxt.part_of_speech()
+            if nxt_surf in PERSONAL_HONORIFICS:
+                return True
+            if nxt_surf in TITLE_HONORIFICS and (
+                is_katakana_only(lemma) or self.jmdict.is_person_name_form(lemma)
+            ):
+                return True
+            if nxt_pos[1] == "固有名詞" and nxt_pos[2] == "人名":
+                return True
+            if nxt_surf == "・" and next_idx + 1 < len(tokens_b):
+                nxt2 = tokens_b[next_idx + 1]
+                if is_katakana_only(nxt2.surface()) or nxt2.part_of_speech()[2] == "人名":
+                    return True
+
+        if prev_idx is not None and 0 <= prev_idx < len(tokens_b):
+            prv = tokens_b[prev_idx]
+            prv_surf = prv.surface()
+            prv_pos = prv.part_of_speech()
+            if prv_pos[1] == "固有名詞" and prv_pos[2] == "人名":
+                return True
+            if prv_surf == "・" and prev_idx - 1 >= 0:
+                prv2 = tokens_b[prev_idx - 1]
+                if is_katakana_only(prv2.surface()) or prv2.part_of_speech()[2] == "人名":
+                    return True
+
+        return False
+
     def extract(self, text: str) -> list[ExtractedTerm]:
         from sudachipy import SplitMode
 
         counts: dict[str, int] = defaultdict(int)
+        name_signals: dict[str, int] = defaultdict(int)
         meta: dict[str, tuple[str, TermType, str, str]] = {}
 
         def _record(
@@ -109,8 +159,12 @@ class JapaneseExtractor:
             term_type: TermType,
             pos: str,
             sentence: str,
+            *,
+            is_name_ctx: bool = False,
         ) -> None:
             counts[term] += 1
+            if is_name_ctx:
+                name_signals[term] += 1
             prev = meta.get(term)
             if prev is None or TERM_PRIORITY[term_type] > TERM_PRIORITY[prev[1]]:
                 snippet = sentence[:120]
@@ -121,6 +175,8 @@ class JapaneseExtractor:
             tokens_c = list(self.tokenizer.tokenize(sentence, SplitMode.C))
 
             b_spans = {(m.begin(), m.end()) for m in tokens_b}
+            b_start_idx = {m.begin(): idx for idx, m in enumerate(tokens_b)}
+            b_end_idx = {m.end(): idx for idx, m in enumerate(tokens_b)}
             emitted_spans: set[tuple[int, int]] = set()
 
             # Pass 1a: Long-unit compounds (Mode C spans covering >= 2 Mode B morphemes)
@@ -135,19 +191,72 @@ class JapaneseExtractor:
                 if not _is_valid_jp_token(mc.surface(), lemma):
                     continue
                 if self.jmdict.lookup(lemma, reading) is not None:
-                    _record(lemma, reading, "compound", pos[0], sentence)
+                    start_i = b_start_idx.get(mc.begin())
+                    end_i = b_end_idx.get(mc.end())
+                    is_name_ctx = self._is_person_name_context(
+                        tokens_b,
+                        start_i - 1 if start_i is not None else None,
+                        end_i + 1 if end_i is not None else None,
+                        lemma,
+                        pos,
+                    )
+                    _record(
+                        lemma,
+                        reading,
+                        "compound",
+                        pos[0],
+                        sentence,
+                        is_name_ctx=is_name_ctx,
+                    )
                     emitted_spans.add(span)
 
             # Pass 1b: Standard words (Mode B)
-            for mb in tokens_b:
+            for idx, mb in enumerate(tokens_b):
                 pos = mb.part_of_speech()
                 if pos[0] in EXCLUDED_POS0 or pos[1] in EXCLUDED_POS1:
                     continue
+                surf = mb.surface()
+                # Guard 1: nickname suffixes like めぐみん parsed as 連用形 verb + ん (ぬ/む/準体助詞)
+                if (
+                    not has_kanji(surf)
+                    and pos[0] == "動詞"
+                    and pos[5].startswith("連用形")
+                    and idx + 1 < len(tokens_b)
+                    and tokens_b[idx + 1].surface() == "ん"
+                    and tokens_b[idx + 1].part_of_speech()[0] in {"助動詞", "助詞"}
+                ):
+                    continue
+                # Guard 2: reduplicated kana nicknames like ゆんゆん parsed as 動詞 + 動詞
+                if (
+                    not has_kanji(surf)
+                    and pos[0] == "動詞"
+                    and len(surf) == 2
+                    and (
+                        (idx + 1 < len(tokens_b) and tokens_b[idx + 1].surface() == surf)
+                        or (idx > 0 and tokens_b[idx - 1].surface() == surf)
+                    )
+                ):
+                    continue
+
                 lemma, reading = self._resolve_lemma(mb)
-                if not _is_valid_jp_token(mb.surface(), lemma):
+                if not _is_valid_jp_token(surf, lemma):
                     continue
                 if self.jmdict.lookup(lemma, reading) is not None:
-                    _record(lemma, reading, "word", pos[0], sentence)
+                    is_name_ctx = self._is_person_name_context(
+                        tokens_b,
+                        idx - 1,
+                        idx + 1,
+                        lemma,
+                        pos,
+                    )
+                    _record(
+                        lemma,
+                        reading,
+                        "word",
+                        pos[0],
+                        sentence,
+                        is_name_ctx=is_name_ctx,
+                    )
 
             # Pass 2: Multi-word phrases & idioms (longest-first sliding window 5..2)
             n = len(tokens_b)
@@ -228,6 +337,7 @@ class JapaneseExtractor:
                 pos=meta[term][2],
                 frequency=freq,
                 sample_sentence=meta[term][3],
+                name_signal_count=name_signals.get(term, 0),
             )
             for term, freq in counts.items()
         ]

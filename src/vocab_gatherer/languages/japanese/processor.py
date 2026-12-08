@@ -9,12 +9,14 @@ from vocab_gatherer.core.models import ExtractedTerm, LexiconEntry
 from vocab_gatherer.languages.japanese.dictionary import (
     JMdictStore,
     has_kanji,
+    is_katakana_only,
     katakana_to_hiragana,
 )
 from vocab_gatherer.languages.japanese.jlpt import (
     JAPANESE_LEVEL_SCALE,
     JLPTClassifier,
 )
+from vocab_gatherer.languages.japanese.romaji import kana_to_romaji
 from vocab_gatherer.languages.japanese.tokenizer import JapaneseExtractor
 
 
@@ -73,6 +75,11 @@ class JapaneseProcessor(LanguageProcessor):
                 level=level_name,
                 level_rank=level_rank,
                 in_dictionary=bool(definition),
+                is_proper_name=(
+                    level_name == "BEYOND_N1"
+                    and not entry.has_priority
+                    and self._jmdict.is_person_name_form(term)
+                ),
                 metadata={
                     "jmdict_idseq": entry.idseq,
                     "is_expression": entry.is_expression,
@@ -91,6 +98,9 @@ class JapaneseProcessor(LanguageProcessor):
             level=level_name,
             level_rank=level_rank,
             in_dictionary=bool(fallback_def),
+            is_proper_name=(
+                level_name == "BEYOND_N1" and self._jmdict.is_person_name_form(term)
+            ),
             metadata={},
         )
 
@@ -104,6 +114,41 @@ class JapaneseProcessor(LanguageProcessor):
         ):
             return f"[{entry.reading}] {entry.definition}"
         return entry.definition
+
+    def supported_export_columns(self) -> tuple[str, ...]:
+        return (
+            "word",
+            "definition",
+            "meaning",
+            "reading",
+            "romaji",
+            "kanji",
+            "kana",
+            "level",
+            "type",
+            "freq",
+        )
+
+    def export_presets(self) -> dict[str, tuple[str, ...]]:
+        return {
+            "default": ("word", "definition"),
+            "romaji": ("romaji", "kanji", "meaning"),
+            "romaji-only": ("romaji", "meaning"),
+            "romaji-kana": ("romaji", "kana", "kanji", "meaning"),
+        }
+
+    def extra_export_fields(self, entry: LexiconEntry) -> dict[str, str]:
+        kana = entry.reading or (entry.term if not has_kanji(entry.term) else "")
+        romaji = kana_to_romaji(kana) if kana else ""
+        kanji = entry.term if has_kanji(entry.term) else ""
+        return {
+            "romaji": romaji,
+            "kanji": kanji,
+            "kana": kana,
+        }
+
+    def is_likely_proper_name_burst(self, word: str) -> bool:
+        return is_katakana_only(word)
 
 
 def create_japanese_processor(**kwargs: object) -> JapaneseProcessor:

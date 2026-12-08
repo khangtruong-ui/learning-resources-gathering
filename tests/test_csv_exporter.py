@@ -29,3 +29,50 @@ def test_headerless_two_column_csv_escaping(tmp_path: Path) -> None:
     assert parsed[0][0] == "現像"
     assert '"darkroom"' in parsed[0][1]
     assert parsed[1][0] == "拍車をかける"
+
+
+def test_custom_columns_with_optional_kanji_and_header(tmp_path: Path) -> None:
+    out = tmp_path / "romaji.csv"
+    exporter = HeaderlessCsvExporter()
+    rows = [
+        ExportRow(
+            word="魔法",
+            definition="[まほう] magic",
+            reading="まほう",
+            level="N2",
+            level_rank=4,
+            term_type="word",
+            total_frequency=5,
+            doc_count=1,
+            raw_definition="magic",
+            extra_fields={"romaji": "mahou", "kanji": "魔法", "kana": "まほう"},
+        ),
+        ExportRow(
+            word="ヒロイン",
+            definition="heroine",
+            reading="ヒロイン",
+            level="BEYOND_N1",
+            level_rank=6,
+            term_type="word",
+            total_frequency=4,
+            doc_count=1,
+            raw_definition="heroine",
+            extra_fields={"romaji": "hiroin", "kanji": "", "kana": "ヒロイン"},
+        ),
+    ]
+    written = exporter.export(
+        rows,
+        out,
+        columns=("romaji", "kanji", "meaning"),
+        include_header=True,
+    )
+    assert written == 2
+
+    with out.open("r", encoding="utf-8", newline="") as fh:
+        parsed = list(csv.reader(fh))
+
+    assert parsed == [
+        ["romaji", "kanji", "meaning"],
+        ["mahou", "魔法", "magic"],
+        ["hiroin", "", "heroine"],
+    ]

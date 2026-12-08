@@ -10,7 +10,12 @@ from rich.console import Console
 from rich.table import Table
 
 from vocab_gatherer.core.cache import DEFAULT_CACHE_PATH, VocabCache
-from vocab_gatherer.core.models import ExportFilter, SortOrder, TermType
+from vocab_gatherer.core.models import (
+    ExportFilter,
+    NameFilterStrength,
+    SortOrder,
+    TermType,
+)
 from vocab_gatherer.core.pipeline import VocabPipeline
 from vocab_gatherer.core.registry import get_default_registry
 
@@ -53,20 +58,52 @@ def _parse_term_types(value: str | None) -> list[TermType] | None:
     return out
 
 
+def _parse_name_filter(value: str) -> NameFilterStrength:
+    low = value.strip().lower()
+    if low not in {"off", "balanced", "strict"}:
+        raise typer.BadParameter(
+            f"Invalid --name-filter {value!r}. Choose from: off, balanced, strict"
+        )
+    return low  # type: ignore[return-value]
+
+
+def _load_exclude_words(exclude: str | None, exclude_file: Path | None) -> set[str]:
+    words: set[str] = set()
+    if exclude:
+        for item in exclude.split(","):
+            cleaned = item.strip()
+            if cleaned:
+                words.add(cleaned)
+    if exclude_file is not None:
+        if not exclude_file.exists():
+            raise typer.BadParameter(f"Stoplist file not found: {exclude_file}")
+        for line in exclude_file.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                words.add(stripped)
+    return words
+
+
 @app.command("list-languages")
 def list_languages() -> None:
-    """List supported language codes, names, and proficiency level scales."""
+    """List supported language codes, names, proficiency levels, and export formats."""
     registry = get_default_registry()
     table = Table(title="Supported Languages")
     table.add_column("Code", style="cyan")
     table.add_column("Name", style="green")
     table.add_column("Aliases")
     table.add_column("Proficiency Levels")
+    table.add_column("Export Columns")
+    table.add_column("Presets")
 
     for code, name, aliases in registry.list_languages():
         proc = registry.create_language_processor(code)
         levels = " < ".join(lvl.name for lvl in proc.level_scale.levels)
-        table.add_row(code, name, ", ".join(aliases), levels)
+        cols = ", ".join(proc.supported_export_columns())
+        presets = ", ".join(
+            f"{k}=({','.join(v)})" for k, v in proc.export_presets().items()
+        )
+        table.add_row(code, name, ", ".join(aliases), levels, cols, presets)
     console.print(table)
 
 
@@ -141,18 +178,30 @@ def export(
     strict_levels: bool = typer.Option(False, "--strict-levels", help="Exclude unlisted/BEYOND_N1 terms when using --min-level."),
     min_freq: int = typer.Option(1, "--min-freq", help="Minimum total occurrence count."),
     min_docs: int = typer.Option(1, "--min-docs", help="Minimum distinct source documents."),
+    min_groups: int = typer.Option(1, "--min-groups", help="Minimum distinct source folders/channels."),
     term_types: Optional[str] = typer.Option(None, "--term-types", help="Comma-separated: word,compound,phrase."),
     source_types: Optional[str] = typer.Option(None, "--source-types", help="Comma-separated: epub,youtube,txt,..."),
     source_groups: Optional[str] = typer.Option(None, "--source-groups", help="Comma-separated source folder/channel names."),
+    filter_names: bool = typer.Option(True, "--filter-names/--no-filter-names", help="Filter likely character/person names."),
+    name_filter: str = typer.Option("balanced", "--name-filter", help="Name filter strength: off, balanced, strict."),
+    exclude: Optional[str] = typer.Option(None, "--exclude", help="Comma-separated words to exclude."),
+    exclude_words: Optional[Path] = typer.Option(None, "--exclude-words", help="Path to newline-separated stoplist file."),
+    columns: Optional[str] = typer.Option(None, "--columns", help="Comma-separated CSV columns (e.g. romaji,kanji,meaning)."),
+    preset: Optional[str] = typer.Option(None, "--preset", help="Named column preset (e.g. default, romaji, romaji-only)."),
+    header: bool = typer.Option(False, "--header/--no-header", help="Include header row in CSV output."),
     limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of exported rows."),
     sort: str = typer.Option("freq", "--sort", help="Sort order: freq, level, level_asc, alpha."),
     no_reading: bool = typer.Option(False, "--no-reading", help="Omit [reading] prefix in definitions."),
     bom: bool = typer.Option(False, "--bom", help="Write UTF-8 BOM for Excel."),
 ) -> None:
-    """Export filtered vocabulary from cache to a headerless 2-column CSV."""
+    """Export filtered vocabulary from cache to a CSV (default: 2 headerless columns)."""
     sort_key = sort.strip().lower()
     if sort_key not in SORT_ALIASES:
         raise typer.BadParameter(f"Invalid --sort {sort!r}. Choose from: freq, level, level_asc, alpha")
+
+    strength = _parse_name_filter(name_filter)
+    excluded = _load_exclude_words(exclude, exclude_words)
+    parsed_columns = _split_csv_arg(columns)
 
     registry = get_default_registry()
     export_filter = ExportFilter(
@@ -163,17 +212,32 @@ def export(
         include_unlisted=not strict_levels,
         min_frequency=min_freq,
         min_doc_count=min_docs,
+        min_source_groups=min_groups,
         term_types=_parse_term_types(term_types),
         source_types=_split_csv_arg(source_types),
         source_groups=_split_csv_arg(source_groups),
+        filter_names=filter_names,
+        name_filter_strength=strength,
+        exclude_words=excluded,
         limit=limit,
         sort_by=SORT_ALIASES[sort_key],
         include_reading_in_definition=not no_reading,
     )
 
-    with VocabCache(cache_db) as cache:
-        pipeline = VocabPipeline(cache, registry)
-        count = pipeline.export(export_filter, output, exporter_name="csv", bom=bom)
+    try:
+        with VocabCache(cache_db) as cache:
+            pipeline = VocabPipeline(cache, registry)
+            count = pipeline.export(
+                export_filter,
+                output,
+                exporter_name="csv",
+                preset=preset,
+                columns=parsed_columns,
+                include_header=header,
+                bom=bom,
+            )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
     console.print(f"[bold green]Exported {count} rows[/bold green] to {output}")
 
@@ -190,7 +254,15 @@ def run(
     strict_levels: bool = typer.Option(False, "--strict-levels", help="Exclude unlisted/BEYOND_N1 terms."),
     min_freq: int = typer.Option(1, "--min-freq", help="Minimum total occurrence count."),
     min_docs: int = typer.Option(1, "--min-docs", help="Minimum distinct source documents."),
+    min_groups: int = typer.Option(1, "--min-groups", help="Minimum distinct source folders/channels."),
     term_types: Optional[str] = typer.Option(None, "--term-types", help="Comma-separated: word,compound,phrase."),
+    filter_names: bool = typer.Option(True, "--filter-names/--no-filter-names", help="Filter likely character/person names."),
+    name_filter: str = typer.Option("balanced", "--name-filter", help="Name filter strength: off, balanced, strict."),
+    exclude: Optional[str] = typer.Option(None, "--exclude", help="Comma-separated words to exclude."),
+    exclude_words: Optional[Path] = typer.Option(None, "--exclude-words", help="Path to newline-separated stoplist file."),
+    columns: Optional[str] = typer.Option(None, "--columns", help="Comma-separated CSV columns (e.g. romaji,kanji,meaning)."),
+    preset: Optional[str] = typer.Option(None, "--preset", help="Named column preset (e.g. default, romaji, romaji-only)."),
+    header: bool = typer.Option(False, "--header/--no-header", help="Include header row in CSV output."),
     limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of exported rows."),
     sort: str = typer.Option("freq", "--sort", help="Sort order: freq, level, level_asc, alpha."),
     no_reading: bool = typer.Option(False, "--no-reading", help="Omit [reading] prefix in definitions."),
@@ -231,9 +303,17 @@ def run(
         strict_levels=strict_levels,
         min_freq=min_freq,
         min_docs=min_docs,
+        min_groups=min_groups,
         term_types=term_types,
         source_types=None,
         source_groups=None,
+        filter_names=filter_names,
+        name_filter=name_filter,
+        exclude=exclude,
+        exclude_words=exclude_words,
+        columns=columns,
+        preset=preset,
+        header=header,
         limit=limit,
         sort=sort,
         no_reading=no_reading,

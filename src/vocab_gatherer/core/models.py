@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 TermType = Literal["word", "compound", "phrase"]
 SortOrder = Literal["frequency_desc", "level_desc", "level_asc", "alpha"]
+NameFilterStrength = Literal["off", "balanced", "strict"]
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ class ExtractedTerm:
     pos: str
     frequency: int = 1
     sample_sentence: str = ""
+    name_signal_count: int = 0
 
 
 @dataclass
@@ -123,6 +125,7 @@ class LexiconEntry:
     level: str
     level_rank: int
     in_dictionary: bool = True
+    is_proper_name: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -137,9 +140,13 @@ class ExportFilter:
     include_unlisted: bool = True
     min_frequency: int = 1
     min_doc_count: int = 1
+    min_source_groups: int = 1
     term_types: list[TermType] | None = None
     source_types: list[str] | None = None
     source_groups: list[str] | None = None
+    filter_names: bool = True
+    name_filter_strength: NameFilterStrength = "balanced"
+    exclude_words: set[str] = field(default_factory=set)
     limit: int | None = None
     sort_by: SortOrder = "frequency_desc"
     include_reading_in_definition: bool = True
@@ -157,3 +164,5 @@ class ExportRow:
     term_type: str
     total_frequency: int
     doc_count: int
+    raw_definition: str = ""
+    extra_fields: dict[str, str] = field(default_factory=dict)

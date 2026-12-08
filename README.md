@@ -106,6 +106,34 @@ vocab-gather export --lang ja --min-level N2 --term-types phrase,compound --outp
 vocab-gather export --lang ja --min-level N2 --source-types youtube --output output/youtube_n2_plus.csv
 ```
 
+#### Proper Name Filtering
+
+By default (`--filter-names --name-filter balanced`), likely character and person names (detected via contextual honorifics, JMnedict person-name forms, and single-source bursts) are filtered out at export time from the cache:
+
+```bash
+# Strict name filtering (drops any unlisted JMnedict person-name overlaps)
+vocab-gather export --lang ja --min-level N2 --name-filter strict -o output/vocab.csv
+
+# Disable name filtering or require cross-source appearance + manual stoplist
+vocab-gather export --lang ja --min-level N2 --no-filter-names -o output/vocab_all.csv
+vocab-gather export --lang ja --min-level N2 --min-groups 2 --exclude "シード,アクア" --exclude-words stoplist.txt -o output/vocab.csv
+```
+
+#### Japanese Romaji & Optional-Kanji Formats
+
+Export Japanese vocabulary with Modified Hepburn `romaji`, optional `kanji` (empty when the word is kana-only), and `meaning`:
+
+```bash
+# 3 headerless columns: romaji, kanji (blank if kana-only), meaning
+vocab-gather export --lang ja --min-level N1 --strict-levels --preset romaji -o output/japanese_n1_romaji.csv
+
+# 2 headerless columns: romaji, meaning
+vocab-gather export --lang ja --min-level N1 --preset romaji-only -o output/japanese_n1_romaji_only.csv
+
+# Custom column selection and optional header row
+vocab-gather export --lang ja --min-level N2 --columns romaji,kana,kanji,meaning --header -o output/custom.csv
+```
+
 ### One-shot convenience & diagnostics
 
 ```bash
@@ -118,25 +146,33 @@ vocab-gather list-languages
 
 ## Output CSV Format
 
-The exported CSV has **no header row** and strictly **2 columns**:
+By default, the exported CSV has **no header row** and strictly **2 columns**:
 
 1. **Column 1:** Scraped word, compound word, or dictionary-normalized phrase
 2. **Column 2:** `[reading] English glosses` (or glosses only when kana-only or `--no-reading` is passed)
 
-Example rows:
+Example rows (default 2-column format):
 ```csv
 魔法,[まほう] magic; witchcraft; sorcery; spell
 スイッチが入る,[スイッチがはいる] to (suddenly) get into a specific mood; to get switched on
 夏季休暇,[かききゅうか] summer vacation
 ```
 
+Example rows (`--preset romaji` -> `romaji,kanji,meaning`, headerless with optional kanji):
+```csv
+yashiki,屋敷,residence; estate; grounds; premises; mansion
+megumi,,blessing; grace
+shinario,,script; screenplay; scenario
+```
+
 ---
 
 ## Sample Outputs Included
 
-Sample exports generated from local Japanese light novels and 5 videos from `@nihongo_kiki_hajime`:
+Sample exports generated from local Japanese light novels and 20 videos from `@nihongo_kiki_hajime`:
 - [`output/japanese_n2_plus.csv`](output/japanese_n2_plus.csv)
 - [`output/japanese_n1_only.csv`](output/japanese_n1_only.csv)
+- [`output/japanese_n1_romaji.csv`](output/japanese_n1_romaji.csv)
 
 ---
 

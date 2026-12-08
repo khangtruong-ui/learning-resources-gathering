@@ -118,6 +118,42 @@ class VocabPipeline:
         processor = self.registry.create_language_processor(
             canonical_lang, **processor_opts
         )
+        preset = processor_and_exporter_options.pop("preset", None)
+        columns = processor_and_exporter_options.pop("columns", None)
+
+        presets = processor.export_presets()
+        supported = set(processor.supported_export_columns())
+
+        if preset is not None and columns is not None:
+            raise ValueError("Specify either 'preset' or 'columns', not both.")
+
+        resolved_columns: tuple[str, ...]
+        if preset is not None:
+            preset_key = str(preset).strip().lower()
+            if preset_key not in presets:
+                avail = ", ".join(sorted(presets))
+                raise ValueError(
+                    f"Unknown preset {preset!r} for {canonical_lang}. Available: {avail}"
+                )
+            resolved_columns = presets[preset_key]
+        elif columns is not None:
+            resolved_columns = tuple(str(c).strip().lower() for c in columns if str(c).strip())
+            if not resolved_columns:
+                raise ValueError("At least one export column must be specified.")
+            invalid = [c for c in resolved_columns if c not in supported]
+            if invalid:
+                raise ValueError(
+                    f"Unsupported export column(s) {invalid} for {canonical_lang}. "
+                    f"Supported: {', '.join(sorted(supported))}"
+                )
+        else:
+            resolved_columns = presets.get("default", ("word", "definition"))
+
         exporter = self.registry.get_exporter(exporter_name)
         rows = self.cache.query_vocab(export_filter, processor)
-        return exporter.export(rows, output_path, **processor_and_exporter_options)
+        return exporter.export(
+            rows,
+            output_path,
+            columns=resolved_columns,
+            **processor_and_exporter_options,
+        )

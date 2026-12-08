@@ -84,3 +84,44 @@ def test_jlpt_classification_and_filtering(jp_processor: JapaneseProcessor) -> N
     assert jp_processor.level_scale.matches("N1", f_n1_strict)
     assert not jp_processor.level_scale.matches("N2", f_n1_strict)
     assert not jp_processor.level_scale.matches("BEYOND_N1", f_n1_strict)
+
+
+def test_character_name_guards_and_context_signals(jp_processor: JapaneseProcessor) -> None:
+    sample = (
+        "めぐみんは魔法を使った。ゆんゆんも魔法を使った。"
+        "温水君と焼塩さんとメロディ様とアクア様とシエスタさんと伯爵様。"
+    )
+    terms = jp_processor.extract_terms(sample)
+    by_term = {t.term: t for t in terms}
+
+    # Nickname verb mis-parses suppressed
+    assert "めぐむ" not in by_term
+    assert "ゆる" not in by_term
+
+    # Person-name contextual signals flagged
+    for name in ("温水", "焼塩", "メロディ", "アクア", "シエスタ"):
+        assert name in by_term
+        assert by_term[name].name_signal_count >= 1
+
+    # Common nouns and titles NOT falsely flagged
+    assert by_term["魔法"].name_signal_count == 0
+    assert by_term["伯爵"].name_signal_count == 0
+
+
+def test_japanese_romaji_and_optional_kanji_fields(jp_processor: JapaneseProcessor) -> None:
+    magic = jp_processor.lookup_and_classify("魔法")
+    magic_fields = jp_processor.extra_export_fields(magic)
+    assert magic_fields["romaji"] == "mahou"
+    assert magic_fields["kanji"] == "魔法"
+    assert magic_fields["kana"] == "まほう"
+
+    heroine = jp_processor.lookup_and_classify("ヒロイン")
+    heroine_fields = jp_processor.extra_export_fields(heroine)
+    assert heroine_fields["romaji"] == "hiroin"
+    assert heroine_fields["kanji"] == ""
+    assert heroine_fields["kana"] == "ヒロイン"
+
+    mitai = jp_processor.lookup_and_classify("みたい")
+    mitai_fields = jp_processor.extra_export_fields(mitai)
+    assert mitai_fields["romaji"] == "mitai"
+    assert mitai_fields["kanji"] == ""

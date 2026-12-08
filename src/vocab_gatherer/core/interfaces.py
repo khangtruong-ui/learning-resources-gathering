@@ -61,6 +61,22 @@ class LanguageProcessor(ABC):
             return f"[{entry.reading}] {entry.definition}"
         return entry.definition
 
+    def supported_export_columns(self) -> tuple[str, ...]:
+        """Return export column identifiers supported for this language."""
+        return ("word", "definition", "meaning", "reading", "level", "type", "freq")
+
+    def export_presets(self) -> dict[str, tuple[str, ...]]:
+        """Return named column presets supported for this language."""
+        return {"default": ("word", "definition")}
+
+    def extra_export_fields(self, entry: LexiconEntry) -> dict[str, str]:
+        """Return language-specific fields (e.g. romaji, kanji) for a lexicon entry."""
+        return {}
+
+    def is_likely_proper_name_burst(self, word: str) -> bool:
+        """Return True if word form is prone to single-source character-name bursts."""
+        return False
+
 
 class VocabExporter(ABC):
     """Writes filtered vocabulary rows to an output format."""

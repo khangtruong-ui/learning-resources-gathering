@@ -58,3 +58,80 @@ def test_process_once_export_multiple_levels(tmp_path: Path) -> None:
         words_n1 = {r[0] for r in rows_n1}
         assert "現像" in words_n1
         assert "食べる" not in words_n1
+
+
+def test_name_filtering_and_romaji_presets_from_cache(tmp_path: Path) -> None:
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "story.txt").write_text(
+        "温水君と焼塩さんとメロディ様とアクア様とシエスタさんが魔法とヒロインを語った。"
+        "温水君と焼塩さんとシエスタさんは魔法を唱えた。",
+        encoding="utf-8",
+    )
+
+    registry = get_default_registry()
+    with VocabCache(tmp_path / "cache.sqlite") as cache:
+        pipeline = VocabPipeline(cache, registry)
+        pipeline.ingest([str(docs_dir)], "ja")
+        pipeline.process("ja")
+
+        # Default balanced name filtering removes character names while keeping real words
+        out_filtered = tmp_path / "filtered.csv"
+        pipeline.export(
+            ExportFilter(lang="ja", min_level="N2", filter_names=True, name_filter_strength="balanced"),
+            out_filtered,
+        )
+        with out_filtered.open("r", encoding="utf-8") as fh:
+            filtered_words = {r[0] for r in csv.reader(fh)}
+        for name in ("温水", "焼塩", "メロディ", "アクア", "シエスタ"):
+            assert name not in filtered_words
+        assert "魔法" in filtered_words
+        assert "ヒロイン" in filtered_words
+
+        # --no-filter-names restores them from the same cache without reprocessing
+        out_unfiltered = tmp_path / "unfiltered.csv"
+        pipeline.export(
+            ExportFilter(lang="ja", min_level="N2", filter_names=False),
+            out_unfiltered,
+        )
+        with out_unfiltered.open("r", encoding="utf-8") as fh:
+            unfiltered_words = {r[0] for r in csv.reader(fh)}
+        assert "温水" in unfiltered_words
+        assert "メロディ" in unfiltered_words
+
+        # --exclude removes explicit words
+        out_excluded = tmp_path / "excluded.csv"
+        pipeline.export(
+            ExportFilter(lang="ja", min_level="N2", exclude_words={"ヒロイン"}),
+            out_excluded,
+        )
+        with out_excluded.open("r", encoding="utf-8") as fh:
+            excluded_words = {r[0] for r in csv.reader(fh)}
+        assert "ヒロイン" not in excluded_words
+
+        # Romaji + optional kanji + meaning preset
+        out_romaji = tmp_path / "romaji.csv"
+        pipeline.export(
+            ExportFilter(lang="ja", min_level="N2"),
+            out_romaji,
+            preset="romaji",
+        )
+        with out_romaji.open("r", encoding="utf-8") as fh:
+            romaji_rows = list(csv.reader(fh))
+        assert all(len(r) == 3 for r in romaji_rows)
+        by_romaji = {r[0]: r for r in romaji_rows}
+        assert by_romaji["mahou"][1] == "魔法"
+        assert "magic" in by_romaji["mahou"][2]
+        assert by_romaji["hiroin"][1] == ""  # optional kanji empty for katakana word
+        assert "heroine" in by_romaji["hiroin"][2]
+
+        # Custom 2-column romaji,meaning
+        out_romaji_only = tmp_path / "romaji_only.csv"
+        pipeline.export(
+            ExportFilter(lang="ja", min_level="N2"),
+            out_romaji_only,
+            columns=("romaji", "meaning"),
+        )
+        with out_romaji_only.open("r", encoding="utf-8") as fh:
+            romaji_only_rows = list(csv.reader(fh))
+        assert all(len(r) == 2 for r in romaji_only_rows)

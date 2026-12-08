@@ -28,6 +28,17 @@ def has_kanji(text: str) -> bool:
     return False
 
 
+def is_katakana_only(text: str) -> bool:
+    """Return True if text is non-empty and consists solely of katakana / prolonged mark."""
+    if not text:
+        return False
+    for ch in text:
+        code = ord(ch)
+        if not ((0x30A1 <= code <= 0x30FA) or ch == "ー"):
+            return False
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class JMdictEntry:
     """Compact in-memory representation of a JMdict entry."""
@@ -72,6 +83,7 @@ class JMdictStore:
         self.kanji_map: dict[str, list[int]] = {}
         self.kana_map: dict[str, list[int]] = {}
         self.phrase_set: set[str] = set()
+        self.person_name_forms: set[str] = set()
         self._load()
 
     def _load(self) -> None:
@@ -167,8 +179,40 @@ class JMdictStore:
                     is_archaic_or_obscure=(idseq in archaic_ids),
                     has_priority=(idseq in priority_ids),
                 )
+
+            # Load JMnedict person/surname/given/character name forms for optional name filtering
+            for (name_text,) in conn.execute(
+                """
+                SELECT DISTINCT nk.text
+                FROM NEKanji nk
+                JOIN NETranslation tr ON tr.idseq = nk.idseq
+                JOIN NETransType nt ON nt.tid = tr.ID
+                WHERE nt.text IN ('surname', 'given', 'fem', 'masc', 'person', 'character')
+                """
+            ):
+                if name_text:
+                    self.person_name_forms.add(name_text)
+
+            for name_text, ntype in conn.execute(
+                """
+                SELECT DISTINCT nkn.text, nt.text
+                FROM NEKana nkn
+                JOIN NETranslation tr ON tr.idseq = nkn.idseq
+                JOIN NETransType nt ON nt.tid = tr.ID
+                WHERE nt.text IN ('surname', 'given', 'fem', 'masc', 'person', 'character', 'unclass')
+                """
+            ):
+                if not name_text:
+                    continue
+                if ntype == "unclass" and not is_katakana_only(name_text):
+                    continue
+                self.person_name_forms.add(name_text)
         finally:
             conn.close()
+
+    def is_person_name_form(self, term: str) -> bool:
+        """Return True if term appears in JMnedict as a person/surname/given/character name."""
+        return term in self.person_name_forms
 
     def lookup_candidates(self, term: str) -> list[JMdictEntry]:
         """Return all matching JMdictEntry objects for a kanji or kana surface form."""
