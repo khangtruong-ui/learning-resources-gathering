@@ -1,0 +1,29 @@
+# Local copyrighted/large learning materials & caches
+jap/
+*.epub
+*.kepub.epub
+*.pdf
+*.mp4
+*.mkv
+*.webm
+*.wav
+*.mp3
+
+# Cache & databases
+.cache/
+*.sqlite
+*.sqlite3
+*.db
+
+# Python / virtualenvs / test artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.coverage
+htmlcov/

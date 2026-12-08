@@ -1,0 +1,290 @@
+"""Typer CLI for vocab-gatherer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from vocab_gatherer.core.cache import DEFAULT_CACHE_PATH, VocabCache
+from vocab_gatherer.core.models import ExportFilter, SortOrder, TermType
+from vocab_gatherer.core.pipeline import VocabPipeline
+from vocab_gatherer.core.registry import get_default_registry
+
+app = typer.Typer(
+    name="vocab-gather",
+    help="Gather and filter vocabulary from documents and YouTube with cached processing.",
+    no_args_is_help=True,
+)
+console = Console()
+
+SORT_ALIASES: dict[str, SortOrder] = {
+    "freq": "frequency_desc",
+    "frequency": "frequency_desc",
+    "frequency_desc": "frequency_desc",
+    "level": "level_desc",
+    "level_desc": "level_desc",
+    "level_asc": "level_asc",
+    "alpha": "alpha",
+}
+
+
+def _split_csv_arg(value: str | None) -> list[str] | None:
+    if not value:
+        return None
+    items = [item.strip() for item in value.split(",") if item.strip()]
+    return items or None
+
+
+def _parse_term_types(value: str | None) -> list[TermType] | None:
+    raw = _split_csv_arg(value)
+    if not raw:
+        return None
+    valid = {"word", "compound", "phrase"}
+    out: list[TermType] = []
+    for item in raw:
+        low = item.lower()
+        if low not in valid:
+            raise typer.BadParameter(f"Invalid term type {item!r}. Choose from: word, compound, phrase")
+        out.append(low)  # type: ignore[arg-type]
+    return out
+
+
+@app.command("list-languages")
+def list_languages() -> None:
+    """List supported language codes, names, and proficiency level scales."""
+    registry = get_default_registry()
+    table = Table(title="Supported Languages")
+    table.add_column("Code", style="cyan")
+    table.add_column("Name", style="green")
+    table.add_column("Aliases")
+    table.add_column("Proficiency Levels")
+
+    for code, name, aliases in registry.list_languages():
+        proc = registry.create_language_processor(code)
+        levels = " < ".join(lvl.name for lvl in proc.level_scale.levels)
+        table.add_row(code, name, ", ".join(aliases), levels)
+    console.print(table)
+
+
+@app.command()
+def ingest(
+    sources: list[str] = typer.Argument(..., help="Local files/folders or YouTube URLs."),
+    lang: str = typer.Option("ja", "--lang", "-l", help="Target language code (e.g. ja)."),
+    cache_db: Path = typer.Option(DEFAULT_CACHE_PATH, "--cache-db", help="SQLite cache path."),
+    max_videos: int = typer.Option(15, "--max-videos", help="Max videos per YouTube channel/playlist."),
+    youtube_delay: float = typer.Option(1.0, "--youtube-delay", help="Seconds between YouTube fetches."),
+    youtube_ocr: bool = typer.Option(False, "--youtube-ocr", help="Enable opt-in video frame OCR."),
+    ocr_interval: float = typer.Option(4.0, "--ocr-interval", help="Seconds between sampled OCR frames."),
+    skip_kepub_duplicates: bool = typer.Option(True, "--skip-kepub/--include-kepub", help="Skip duplicate .kepub.epub files."),
+    force_refetch: bool = typer.Option(False, "--force-refetch", help="Re-ingest even if cached."),
+    retry_failed: bool = typer.Option(False, "--retry-failed", help="Retry previously failed URLs/files."),
+) -> None:
+    """Ingest raw text from local documents or YouTube into the SQLite cache."""
+    registry = get_default_registry()
+    with VocabCache(cache_db) as cache:
+        pipeline = VocabPipeline(cache, registry)
+        summary = pipeline.ingest(
+            sources,
+            lang,
+            max_videos=max_videos,
+            youtube_delay=youtube_delay,
+            youtube_ocr=youtube_ocr,
+            ocr_interval=ocr_interval,
+            skip_kepub_duplicates=skip_kepub_duplicates,
+            force_refetch=force_refetch,
+            retry_failed=retry_failed,
+            on_document=lambda doc_id, status: console.log(f"[{status}] {doc_id}"),
+        )
+    console.print(
+        f"[bold green]Ingest complete:[/bold green] {summary.total_seen} updated "
+        f"({summary.succeeded} ok, {summary.failed} failed)."
+    )
+
+
+@app.command()
+def process(
+    lang: str = typer.Option("ja", "--lang", "-l", help="Target language code (e.g. ja)."),
+    cache_db: Path = typer.Option(DEFAULT_CACHE_PATH, "--cache-db", help="SQLite cache path."),
+    force_reprocess: bool = typer.Option(False, "--force-reprocess", help="Re-tokenize cached documents."),
+    refresh_lexicon: bool = typer.Option(False, "--refresh-lexicon", help="Recompute cached definitions & levels."),
+    level_list: Optional[Path] = typer.Option(None, "--level-list", help="Optional custom TSV/CSV proficiency list."),
+) -> None:
+    """Tokenize cached documents, extract words/compounds/phrases, and enrich definitions."""
+    registry = get_default_registry()
+    with VocabCache(cache_db) as cache:
+        pipeline = VocabPipeline(cache, registry)
+        summary = pipeline.process(
+            lang,
+            force_reprocess=force_reprocess,
+            refresh_lexicon=refresh_lexicon,
+            custom_level_file=level_list,
+            on_document=lambda doc_id, count: console.log(f"Processed {doc_id} ({count} terms)"),
+        )
+    console.print(
+        f"[bold green]Process complete:[/bold green] {summary.documents_processed} docs, "
+        f"{summary.term_records_written} term occurrences, {summary.lexicon_entries_added} new lexicon entries."
+    )
+
+
+@app.command()
+def export(
+    output: Path = typer.Option(Path("output/vocab.csv"), "--output", "-o", help="Output CSV path."),
+    lang: str = typer.Option("ja", "--lang", "-l", help="Target language code."),
+    cache_db: Path = typer.Option(DEFAULT_CACHE_PATH, "--cache-db", help="SQLite cache path."),
+    min_level: Optional[str] = typer.Option("N2", "--min-level", help="Minimum proficiency level (e.g. N2, N1)."),
+    max_level: Optional[str] = typer.Option(None, "--max-level", help="Maximum proficiency level."),
+    levels: Optional[str] = typer.Option(None, "--levels", help="Explicit comma-separated levels (e.g. N2,N1)."),
+    strict_levels: bool = typer.Option(False, "--strict-levels", help="Exclude unlisted/BEYOND_N1 terms when using --min-level."),
+    min_freq: int = typer.Option(1, "--min-freq", help="Minimum total occurrence count."),
+    min_docs: int = typer.Option(1, "--min-docs", help="Minimum distinct source documents."),
+    term_types: Optional[str] = typer.Option(None, "--term-types", help="Comma-separated: word,compound,phrase."),
+    source_types: Optional[str] = typer.Option(None, "--source-types", help="Comma-separated: epub,youtube,txt,..."),
+    source_groups: Optional[str] = typer.Option(None, "--source-groups", help="Comma-separated source folder/channel names."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of exported rows."),
+    sort: str = typer.Option("freq", "--sort", help="Sort order: freq, level, level_asc, alpha."),
+    no_reading: bool = typer.Option(False, "--no-reading", help="Omit [reading] prefix in definitions."),
+    bom: bool = typer.Option(False, "--bom", help="Write UTF-8 BOM for Excel."),
+) -> None:
+    """Export filtered vocabulary from cache to a headerless 2-column CSV."""
+    sort_key = sort.strip().lower()
+    if sort_key not in SORT_ALIASES:
+        raise typer.BadParameter(f"Invalid --sort {sort!r}. Choose from: freq, level, level_asc, alpha")
+
+    registry = get_default_registry()
+    export_filter = ExportFilter(
+        lang=lang,
+        min_level=min_level,
+        max_level=max_level,
+        levels=_split_csv_arg(levels),
+        include_unlisted=not strict_levels,
+        min_frequency=min_freq,
+        min_doc_count=min_docs,
+        term_types=_parse_term_types(term_types),
+        source_types=_split_csv_arg(source_types),
+        source_groups=_split_csv_arg(source_groups),
+        limit=limit,
+        sort_by=SORT_ALIASES[sort_key],
+        include_reading_in_definition=not no_reading,
+    )
+
+    with VocabCache(cache_db) as cache:
+        pipeline = VocabPipeline(cache, registry)
+        count = pipeline.export(export_filter, output, exporter_name="csv", bom=bom)
+
+    console.print(f"[bold green]Exported {count} rows[/bold green] to {output}")
+
+
+@app.command()
+def run(
+    sources: list[str] = typer.Argument(..., help="Local files/folders or YouTube URLs."),
+    output: Path = typer.Option(Path("output/vocab.csv"), "--output", "-o", help="Output CSV path."),
+    lang: str = typer.Option("ja", "--lang", "-l", help="Target language code."),
+    cache_db: Path = typer.Option(DEFAULT_CACHE_PATH, "--cache-db", help="SQLite cache path."),
+    min_level: Optional[str] = typer.Option("N2", "--min-level", help="Minimum proficiency level (e.g. N2, N1)."),
+    max_level: Optional[str] = typer.Option(None, "--max-level", help="Maximum proficiency level."),
+    levels: Optional[str] = typer.Option(None, "--levels", help="Explicit comma-separated levels."),
+    strict_levels: bool = typer.Option(False, "--strict-levels", help="Exclude unlisted/BEYOND_N1 terms."),
+    min_freq: int = typer.Option(1, "--min-freq", help="Minimum total occurrence count."),
+    min_docs: int = typer.Option(1, "--min-docs", help="Minimum distinct source documents."),
+    term_types: Optional[str] = typer.Option(None, "--term-types", help="Comma-separated: word,compound,phrase."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of exported rows."),
+    sort: str = typer.Option("freq", "--sort", help="Sort order: freq, level, level_asc, alpha."),
+    no_reading: bool = typer.Option(False, "--no-reading", help="Omit [reading] prefix in definitions."),
+    max_videos: int = typer.Option(15, "--max-videos", help="Max videos per YouTube channel/playlist."),
+    youtube_delay: float = typer.Option(1.0, "--youtube-delay", help="Seconds between YouTube fetches."),
+    youtube_ocr: bool = typer.Option(False, "--youtube-ocr", help="Enable opt-in video frame OCR."),
+    force_refetch: bool = typer.Option(False, "--force-refetch", help="Re-ingest even if cached."),
+    force_reprocess: bool = typer.Option(False, "--force-reprocess", help="Re-tokenize cached documents."),
+    level_list: Optional[Path] = typer.Option(None, "--level-list", help="Optional custom TSV/CSV proficiency list."),
+) -> None:
+    """One-shot cached workflow: ingest -> process -> export."""
+    ingest(
+        sources=sources,
+        lang=lang,
+        cache_db=cache_db,
+        max_videos=max_videos,
+        youtube_delay=youtube_delay,
+        youtube_ocr=youtube_ocr,
+        ocr_interval=4.0,
+        skip_kepub_duplicates=True,
+        force_refetch=force_refetch,
+        retry_failed=False,
+    )
+    process(
+        lang=lang,
+        cache_db=cache_db,
+        force_reprocess=force_reprocess,
+        refresh_lexicon=False,
+        level_list=level_list,
+    )
+    export(
+        output=output,
+        lang=lang,
+        cache_db=cache_db,
+        min_level=min_level,
+        max_level=max_level,
+        levels=levels,
+        strict_levels=strict_levels,
+        min_freq=min_freq,
+        min_docs=min_docs,
+        term_types=term_types,
+        source_types=None,
+        source_groups=None,
+        limit=limit,
+        sort=sort,
+        no_reading=no_reading,
+        bom=False,
+    )
+
+
+@app.command()
+def stats(
+    cache_db: Path = typer.Option(DEFAULT_CACHE_PATH, "--cache-db", help="SQLite cache path."),
+) -> None:
+    """Display summary statistics for the local SQLite cache."""
+    if not cache_db.exists():
+        console.print(f"[yellow]No cache database found at {cache_db}[/yellow]")
+        raise typer.Exit(code=0)
+
+    with VocabCache(cache_db) as cache:
+        data = cache.stats()
+
+    doc_table = Table(title="Cached Documents")
+    doc_table.add_column("Lang", style="cyan")
+    doc_table.add_column("Source Type")
+    doc_table.add_column("Status")
+    doc_table.add_column("Docs", justify="right")
+    doc_table.add_column("Processed", justify="right")
+    for row in data["documents"]:
+        doc_table.add_row(
+            row["lang"],
+            row["source_type"],
+            row["status"],
+            str(row["cnt"]),
+            str(row["processed_cnt"]),
+        )
+    console.print(doc_table)
+
+    lex_table = Table(title="Lexicon Terms by Level")
+    lex_table.add_column("Lang", style="cyan")
+    lex_table.add_column("Level", style="green")
+    lex_table.add_column("Unique Terms", justify="right")
+    for row in data["lexicon_by_level"]:
+        lex_table.add_row(row["lang"], row["level"], str(row["cnt"]))
+    console.print(lex_table)
+
+    type_table = Table(title="Extracted Terms by Type")
+    type_table.add_column("Lang", style="cyan")
+    type_table.add_column("Type", style="magenta")
+    type_table.add_column("Unique Terms", justify="right")
+    for row in data["terms_by_type"]:
+        type_table.add_row(row["lang"], row["term_type"], str(row["unique_terms"]))
+    console.print(type_table)
+
+
+if __name__ == "__main__":
+    app()
