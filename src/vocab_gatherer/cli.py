@@ -18,6 +18,7 @@ from vocab_gatherer.core.models import (
 )
 from vocab_gatherer.core.pipeline import VocabPipeline
 from vocab_gatherer.core.registry import get_default_registry
+from vocab_gatherer.exporters.csv_exporter import resolve_shard_target
 
 app = typer.Typer(
     name="vocab-gather",
@@ -189,12 +190,15 @@ def export(
     columns: Optional[str] = typer.Option(None, "--columns", help="Comma-separated CSV columns (e.g. romaji,kanji,meaning)."),
     preset: Optional[str] = typer.Option(None, "--preset", help="Named column preset (e.g. default, romaji, romaji-only)."),
     header: bool = typer.Option(False, "--header/--no-header", help="Include header row in CSV output."),
+    shard_size: int = typer.Option(2000, "--shard-size", help="Max rows per CSV shard inside an output folder (0 disables sharding)."),
+    shuffle: bool = typer.Option(False, "--shuffle/--no-shuffle", help="Shuffle exported rows before writing/sharding."),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Optional RNG seed for reproducible --shuffle."),
     limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of exported rows."),
     sort: str = typer.Option("freq", "--sort", help="Sort order: freq, level, level_asc, alpha."),
     no_reading: bool = typer.Option(False, "--no-reading", help="Omit [reading] prefix in definitions."),
     bom: bool = typer.Option(False, "--bom", help="Write UTF-8 BOM for Excel."),
 ) -> None:
-    """Export filtered vocabulary from cache to a CSV (default: 2 headerless columns)."""
+    """Export filtered vocabulary from cache to CSV (2000-row sharded folders by default)."""
     sort_key = sort.strip().lower()
     if sort_key not in SORT_ALIASES:
         raise typer.BadParameter(f"Invalid --sort {sort!r}. Choose from: freq, level, level_asc, alpha")
@@ -202,6 +206,7 @@ def export(
     strength = _parse_name_filter(name_filter)
     excluded = _load_exclude_words(exclude, exclude_words)
     parsed_columns = _split_csv_arg(columns)
+    effective_shard_size = shard_size if shard_size > 0 else None
 
     registry = get_default_registry()
     export_filter = ExportFilter(
@@ -221,6 +226,8 @@ def export(
         exclude_words=excluded,
         limit=limit,
         sort_by=SORT_ALIASES[sort_key],
+        shuffle=shuffle,
+        shuffle_seed=seed,
         include_reading_in_definition=not no_reading,
     )
 
@@ -234,12 +241,20 @@ def export(
                 preset=preset,
                 columns=parsed_columns,
                 include_header=header,
+                shard_size=effective_shard_size,
                 bom=bom,
             )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
-    console.print(f"[bold green]Exported {count} rows[/bold green] to {output}")
+    if effective_shard_size is not None:
+        shard_dir, prefix = resolve_shard_target(output)
+        shards = (count + effective_shard_size - 1) // effective_shard_size if count else 0
+        console.print(
+            f"[bold green]Exported {count} rows[/bold green] across {shards} shard(s) in {shard_dir}/{prefix}_*.csv"
+        )
+    else:
+        console.print(f"[bold green]Exported {count} rows[/bold green] to {output}")
 
 
 @app.command()
@@ -263,6 +278,9 @@ def run(
     columns: Optional[str] = typer.Option(None, "--columns", help="Comma-separated CSV columns (e.g. romaji,kanji,meaning)."),
     preset: Optional[str] = typer.Option(None, "--preset", help="Named column preset (e.g. default, romaji, romaji-only)."),
     header: bool = typer.Option(False, "--header/--no-header", help="Include header row in CSV output."),
+    shard_size: int = typer.Option(2000, "--shard-size", help="Max rows per CSV shard inside an output folder (0 disables sharding)."),
+    shuffle: bool = typer.Option(False, "--shuffle/--no-shuffle", help="Shuffle exported rows before writing/sharding."),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Optional RNG seed for reproducible --shuffle."),
     limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of exported rows."),
     sort: str = typer.Option("freq", "--sort", help="Sort order: freq, level, level_asc, alpha."),
     no_reading: bool = typer.Option(False, "--no-reading", help="Omit [reading] prefix in definitions."),
@@ -314,6 +332,9 @@ def run(
         columns=columns,
         preset=preset,
         header=header,
+        shard_size=shard_size,
+        shuffle=shuffle,
+        seed=seed,
         limit=limit,
         sort=sort,
         no_reading=no_reading,

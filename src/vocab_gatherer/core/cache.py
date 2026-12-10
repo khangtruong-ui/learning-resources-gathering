@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -453,6 +454,10 @@ class VocabCache:
 
         if export_filter.limit is not None and export_filter.limit > 0:
             results = results[: export_filter.limit]
+
+        if export_filter.shuffle:
+            rng = random.Random(export_filter.shuffle_seed)
+            rng.shuffle(results)
 
         return results
 

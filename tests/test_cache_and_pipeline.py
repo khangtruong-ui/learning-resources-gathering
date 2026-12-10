@@ -135,3 +135,49 @@ def test_name_filtering_and_romaji_presets_from_cache(tmp_path: Path) -> None:
         with out_romaji_only.open("r", encoding="utf-8") as fh:
             romaji_only_rows = list(csv.reader(fh))
         assert all(len(r) == 2 for r in romaji_only_rows)
+
+
+def test_deterministic_shuffle_and_sharded_pipeline_export(tmp_path: Path) -> None:
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "sample.txt").write_text(
+        "現像、魔法、屋敷、貴族、伯爵、視線、呟く、扉、使用人、幹部。",
+        encoding="utf-8",
+    )
+
+    registry = get_default_registry()
+    with VocabCache(tmp_path / "cache.sqlite") as cache:
+        pipeline = VocabPipeline(cache, registry)
+        pipeline.ingest([str(docs_dir)], "ja")
+        pipeline.process("ja")
+
+        out_a = tmp_path / "sharded_a"
+        out_b = tmp_path / "sharded_b"
+        cnt_a = pipeline.export(
+            ExportFilter(lang="ja", min_level="N2", shuffle=True, shuffle_seed=42),
+            out_a,
+            shard_size=3,
+        )
+        cnt_b = pipeline.export(
+            ExportFilter(lang="ja", min_level="N2", shuffle=True, shuffle_seed=42),
+            out_b,
+            shard_size=3,
+        )
+        assert cnt_a == cnt_b and cnt_a >= 7
+
+        shards_a = sorted(out_a.glob("sharded_a_*.csv"))
+        shards_b = sorted(out_b.glob("sharded_b_*.csv"))
+        assert len(shards_a) == len(shards_b) >= 3
+
+        rows_a = [row for p in shards_a for row in csv.reader(p.open(encoding="utf-8"))]
+        rows_b = [row for p in shards_b for row in csv.reader(p.open(encoding="utf-8"))]
+        assert rows_a == rows_b  # deterministic with same seed
+
+        out_sorted = tmp_path / "sorted.csv"
+        pipeline.export(
+            ExportFilter(lang="ja", min_level="N2", shuffle=False),
+            out_sorted,
+        )
+        rows_sorted = list(csv.reader(out_sorted.open(encoding="utf-8")))
+        assert rows_a != rows_sorted
+        assert {r[0] for r in rows_a} == {r[0] for r in rows_sorted}

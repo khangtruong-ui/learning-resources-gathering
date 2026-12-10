@@ -76,3 +76,40 @@ def test_custom_columns_with_optional_kanji_and_header(tmp_path: Path) -> None:
         ["mahou", "魔法", "magic"],
         ["hiroin", "", "heroine"],
     ]
+
+
+def test_sharded_csv_export_splits_into_folder_and_cleans_stale_shards(
+    tmp_path: Path,
+) -> None:
+    exporter = HeaderlessCsvExporter()
+    rows = [
+        ExportRow(f"語{i}", f"def {i}", "", "N1", 5, "word", i, 1)
+        for i in range(1, 6)
+    ]
+    shard_folder = tmp_path / "vocab_out"
+    shard_folder.mkdir()
+    stale = shard_folder / "vocab_out_999.csv"
+    stale.write_text("old,stale\n", encoding="utf-8")
+
+    written = exporter.export(rows, shard_folder, shard_size=2)
+    assert written == 5
+    assert not stale.exists()
+
+    shard_files = sorted(shard_folder.glob("vocab_out_*.csv"))
+    assert [p.name for p in shard_files] == [
+        "vocab_out_001.csv",
+        "vocab_out_002.csv",
+        "vocab_out_003.csv",
+    ]
+    counts = [len(list(csv.reader(p.open(encoding="utf-8")))) for p in shard_files]
+    assert counts == [2, 2, 1]
+
+    # Passing a .csv path also maps cleanly to parent/stem folder
+    csv_target = tmp_path / "by_stem.csv"
+    written2 = exporter.export(rows, csv_target, shard_size=3, include_header=True)
+    assert written2 == 5
+    stem_shards = sorted((tmp_path / "by_stem").glob("by_stem_*.csv"))
+    assert [p.name for p in stem_shards] == ["by_stem_001.csv", "by_stem_002.csv"]
+    first_rows = list(csv.reader(stem_shards[0].open(encoding="utf-8")))
+    assert first_rows[0] == ["word", "definition"]
+    assert len(first_rows) == 4  # header + 3 data rows

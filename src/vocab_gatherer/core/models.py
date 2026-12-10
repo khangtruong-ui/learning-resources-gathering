@@ -149,6 +149,8 @@ class ExportFilter:
     exclude_words: set[str] = field(default_factory=set)
     limit: int | None = None
     sort_by: SortOrder = "frequency_desc"
+    shuffle: bool = False
+    shuffle_seed: int | None = None
     include_reading_in_definition: bool = True
 
 

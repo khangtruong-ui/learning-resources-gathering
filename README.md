@@ -90,20 +90,25 @@ vocab-gather process --lang ja
 vocab-gather process --lang ja --level-list my_levels.tsv
 ```
 
-### 3. Export with customizable level filters (instant from cache)
+### 3. Export with customizable level filters, sharding & shuffling (instant from cache)
+
+By default, `export` splits results into **2,000-row CSV shards** inside an output folder (`--shard-size 2000`; pass `--shard-size 0` to write a single file). Use `--shuffle` (and optional `--seed`) to randomize rows across shards:
 
 ```bash
-# N2 and above (N2, N1, and BEYOND_N1 dictionary words), appearing at least twice
-vocab-gather export --lang ja --min-level N2 --min-freq 2 --output output/japanese_n2_plus.csv
+# N2 and above (N2, N1, and BEYOND_N1 dictionary words), shuffled into 2,000-row shards
+vocab-gather export --lang ja --min-level N2 --min-freq 2 --shuffle --seed 42 --shard-size 2000 --output output/japanese_n2_plus
 
-# Strict N1 only (excludes BEYOND_N1)
-vocab-gather export --lang ja --min-level N1 --strict-levels --output output/japanese_n1_only.csv
+# N1 and above (N1 + BEYOND_N1), shuffled into 2,000-row shards with name filtering
+vocab-gather export --lang ja --min-level N1 --min-freq 2 --shuffle --seed 42 --shard-size 2000 --output output/japanese_n1_plus
+
+# Strict N1 only (excludes BEYOND_N1), single-file CSV (--shard-size 0)
+vocab-gather export --lang ja --min-level N1 --strict-levels --shard-size 0 --output output/japanese_n1_only.csv
 
 # Only idioms/phrases and compounds at N2+
-vocab-gather export --lang ja --min-level N2 --term-types phrase,compound --output output/japanese_phrases.csv
+vocab-gather export --lang ja --min-level N2 --term-types phrase,compound --output output/japanese_phrases
 
 # Only YouTube-sourced terms
-vocab-gather export --lang ja --min-level N2 --source-types youtube --output output/youtube_n2_plus.csv
+vocab-gather export --lang ja --min-level N2 --source-types youtube --output output/youtube_n2_plus
 ```
 
 #### Proper Name Filtering
@@ -169,10 +174,11 @@ shinario,,script; screenplay; scenario
 
 ## Sample Outputs Included
 
-Sample exports generated from local Japanese light novels and 20 videos from `@nihongo_kiki_hajime`:
-- [`output/japanese_n2_plus.csv`](output/japanese_n2_plus.csv)
-- [`output/japanese_n1_only.csv`](output/japanese_n1_only.csv)
-- [`output/japanese_n1_romaji.csv`](output/japanese_n1_romaji.csv)
+Shuffled 2,000-row sharded exports (with proper-name filtering enabled) generated from local Japanese light novels and 20 videos from `@nihongo_kiki_hajime`:
+- [`output/japanese_n2_plus/`](output/japanese_n2_plus/) (`9` shards, `16,940` rows)
+- [`output/japanese_n1_plus/`](output/japanese_n1_plus/) (`8` shards, `15,653` rows)
+- [`output/japanese_n1_only/`](output/japanese_n1_only/) (`2` shards, `2,346` rows)
+- [`output/japanese_n1_romaji/`](output/japanese_n1_romaji/) (`2` shards, `2,346` rows, `romaji,kanji,meaning`)
 
 ---
 
