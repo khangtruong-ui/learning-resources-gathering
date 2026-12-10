@@ -137,6 +137,21 @@ vocab-gather export --lang ja --min-level N1 --preset romaji-only -o output/japa
 
 # Custom column selection and optional header row
 vocab-gather export --lang ja --min-level N2 --columns romaji,kana,kanji,meaning --header -o output/custom.csv
+
+# Include or omit Sino-Vietnamese (Hán-Việt) readings in Column 2 (enabled by default)
+vocab-gather export --lang ja --min-level N1 --sino-vn -o output/japanese_n1_sv
+vocab-gather export --lang ja --min-level N1 --no-sino-vn -o output/japanese_n1_no_sv
+
+# Preset with dedicated Sino-Vietnamese column: romaji, kanji, sino_vn, meaning
+vocab-gather export --lang ja --min-level N1 --preset romaji-vn -o output/japanese_n1_romaji_vn
+```
+
+#### Enrich Existing CJK CSVs with Sino-Vietnamese
+
+Clean, enrich, shuffle, and shard any existing 2-column CJK CSV (Chinese or Japanese) with Sino-Vietnamese readings in Column 2 (including pinyin disambiguation for polyphonic Chinese Hanzi):
+
+```bash
+vocab-gather enrich-csv HSK1-4.csv -o output/chinese_hsk1_4 --shuffle --seed 42 --shard-size 2000 --delete-input
 ```
 
 ### One-shot convenience & diagnostics
@@ -154,13 +169,13 @@ vocab-gather list-languages
 By default, the exported CSV has **no header row** and strictly **2 columns**:
 
 1. **Column 1:** Scraped word, compound word, or dictionary-normalized phrase
-2. **Column 2:** `[reading] English glosses` (or glosses only when kana-only or `--no-reading` is passed)
+2. **Column 2:** `[reading] (SINO VN) English glosses` (omitting `[reading]` and `(SINO VN)` for kana-only words, or toggleable with `--no-reading` / `--no-sino-vn`)
 
 Example rows (default 2-column format):
 ```csv
-魔法,[まほう] magic; witchcraft; sorcery; spell
+魔法,[まほう] (MA PHÁP) magic; witchcraft; sorcery; spell
 スイッチが入る,[スイッチがはいる] to (suddenly) get into a specific mood; to get switched on
-夏季休暇,[かききゅうか] summer vacation
+夏季休暇,[かききゅうか] (HẠ QUÝ HƯU HẠ) summer vacation
 ```
 
 Example rows (`--preset romaji` -> `romaji,kanji,meaning`, headerless with optional kanji):
@@ -174,11 +189,12 @@ shinario,,script; screenplay; scenario
 
 ## Sample Outputs Included
 
-Shuffled 2,000-row sharded exports (with proper-name filtering enabled) generated from local Japanese light novels and 20 videos from `@nihongo_kiki_hajime`:
+Shuffled 2,000-row sharded exports (with proper-name filtering and Sino-Vietnamese readings in Column 2) generated from local Japanese light novels, 20 videos from `@nihongo_kiki_hajime`, and Chinese HSK 1–4 vocabulary:
 - [`output/japanese_n2_plus/`](output/japanese_n2_plus/) (`9` shards, `16,940` rows)
 - [`output/japanese_n1_plus/`](output/japanese_n1_plus/) (`8` shards, `15,653` rows)
 - [`output/japanese_n1_only/`](output/japanese_n1_only/) (`2` shards, `2,346` rows)
 - [`output/japanese_n1_romaji/`](output/japanese_n1_romaji/) (`2` shards, `2,346` rows, `romaji,kanji,meaning`)
+- [`output/chinese_hsk1_4/`](output/chinese_hsk1_4/) (`1` shard, `1,179` rows, enriched with Sino-Vietnamese)
 
 ---
 
@@ -195,3 +211,4 @@ pytest -v
 - **JMdict / EDICT2**: Bundled offline via `jamdict-data` (EDRDG, CC BY-SA 4.0).
 - **SudachiDict**: Morphological dictionary via `sudachidict-core` (Apache 2.0).
 - **JLPT Vocabulary Lists**: Derived from [open-anki-jlpt-decks](https://github.com/jamsinclair/open-anki-jlpt-decks) (MIT License).
+- **Sino-Vietnamese (Hán-Việt) Data**: Derived from [KanjiDictVN](https://github.com/trungnt2910/KanjiDictVN) (MIT License), [hanviet-pinyin-wordlist](https://github.com/ph0ngp/hanviet-pinyin-wordlist) (MIT License), and the Unicode Unihan Database (Unicode License v3).

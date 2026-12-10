@@ -152,6 +152,7 @@ class ExportFilter:
     shuffle: bool = False
     shuffle_seed: int | None = None
     include_reading_in_definition: bool = True
+    include_sino_vietnamese: bool = True
 
 
 @dataclass

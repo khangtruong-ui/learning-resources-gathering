@@ -426,7 +426,9 @@ class VocabCache:
                 is_proper_name=is_proper_name,
             )
             formatted_def = processor.format_definition(
-                entry, include_reading=export_filter.include_reading_in_definition
+                entry,
+                include_reading=export_filter.include_reading_in_definition,
+                include_sino_vietnamese=export_filter.include_sino_vietnamese,
             )
             results.append(
                 ExportRow(

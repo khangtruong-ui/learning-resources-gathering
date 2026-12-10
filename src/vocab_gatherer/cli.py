@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -12,13 +14,21 @@ from rich.table import Table
 from vocab_gatherer.core.cache import DEFAULT_CACHE_PATH, VocabCache
 from vocab_gatherer.core.models import (
     ExportFilter,
+    ExportRow,
     NameFilterStrength,
     SortOrder,
     TermType,
 )
 from vocab_gatherer.core.pipeline import VocabPipeline
 from vocab_gatherer.core.registry import get_default_registry
-from vocab_gatherer.exporters.csv_exporter import resolve_shard_target
+from vocab_gatherer.exporters.csv_exporter import (
+    HeaderlessCsvExporter,
+    resolve_shard_target,
+)
+from vocab_gatherer.shared.sino_vietnamese import (
+    get_sino_vietnamese_lookup,
+    is_cjk_ideograph,
+)
 
 app = typer.Typer(
     name="vocab-gather",
@@ -196,6 +206,7 @@ def export(
     limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of exported rows."),
     sort: str = typer.Option("freq", "--sort", help="Sort order: freq, level, level_asc, alpha."),
     no_reading: bool = typer.Option(False, "--no-reading", help="Omit [reading] prefix in definitions."),
+    sino_vn: bool = typer.Option(True, "--sino-vn/--no-sino-vn", help="Include (SINO VN) reading in definitions."),
     bom: bool = typer.Option(False, "--bom", help="Write UTF-8 BOM for Excel."),
 ) -> None:
     """Export filtered vocabulary from cache to CSV (2000-row sharded folders by default)."""
@@ -229,6 +240,7 @@ def export(
         shuffle=shuffle,
         shuffle_seed=seed,
         include_reading_in_definition=not no_reading,
+        include_sino_vietnamese=sino_vn,
     )
 
     try:
@@ -284,6 +296,7 @@ def run(
     limit: Optional[int] = typer.Option(None, "--limit", help="Maximum number of exported rows."),
     sort: str = typer.Option("freq", "--sort", help="Sort order: freq, level, level_asc, alpha."),
     no_reading: bool = typer.Option(False, "--no-reading", help="Omit [reading] prefix in definitions."),
+    sino_vn: bool = typer.Option(True, "--sino-vn/--no-sino-vn", help="Include (SINO VN) reading in definitions."),
     max_videos: int = typer.Option(15, "--max-videos", help="Max videos per YouTube channel/playlist."),
     youtube_delay: float = typer.Option(1.0, "--youtube-delay", help="Seconds between YouTube fetches."),
     youtube_ocr: bool = typer.Option(False, "--youtube-ocr", help="Enable opt-in video frame OCR."),
@@ -338,8 +351,109 @@ def run(
         limit=limit,
         sort=sort,
         no_reading=no_reading,
+        sino_vn=sino_vn,
         bom=False,
     )
+
+
+def _parse_two_col_cjk_csv(input_csv: Path) -> list[tuple[str, str]]:
+    """Parse a 2-column CJK CSV tolerating unquoted commas and wrapped continuation lines."""
+    raw_lines = input_csv.read_text(encoding="utf-8-sig").splitlines()
+    records: list[list[str]] = []
+    for line in raw_lines:
+        s = line.strip()
+        if not s:
+            continue
+        if "," in s:
+            head, rest = s.split(",", 1)
+            head_clean = head.strip().strip('"').strip()
+            # Start a new record when column 1 begins with a CJK ideograph (or non-continuation token)
+            starts_with_cjk = bool(head_clean) and is_cjk_ideograph(head_clean[0])
+            looks_like_continuation = bool(
+                records
+                and not starts_with_cjk
+                and (s.startswith("(") or head_clean[:1].islower())
+            )
+            if head_clean and not looks_like_continuation:
+                rest_clean = rest.strip()
+                if len(rest_clean) >= 2 and rest_clean[0] == '"' and rest_clean[-1] == '"':
+                    rest_clean = rest_clean[1:-1].replace('""', '"')
+                records.append([head_clean, rest_clean.strip()])
+                continue
+
+        if records:
+            extra = s.strip('"').strip()
+            if extra:
+                records[-1][1] = f"{records[-1][1]} {extra}".strip()
+
+    return [(w, d) for w, d in records if w and d]
+
+
+@app.command("enrich-csv")
+def enrich_csv(
+    input_csv: Path = typer.Argument(..., help="Existing 2-column CJK CSV to enrich with Sino-Vietnamese."),
+    output: Path = typer.Option(..., "--output", "-o", help="Output CSV path or shard folder."),
+    shard_size: int = typer.Option(2000, "--shard-size", help="Max rows per CSV shard inside an output folder (0 disables sharding)."),
+    shuffle: bool = typer.Option(False, "--shuffle/--no-shuffle", help="Shuffle rows before writing/sharding."),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Optional RNG seed for reproducible --shuffle."),
+    delete_input: bool = typer.Option(False, "--delete-input", help="Delete the input CSV after successful export."),
+    bom: bool = typer.Option(False, "--bom", help="Write UTF-8 BOM for Excel."),
+) -> None:
+    """Enrich an existing 2-column CJK CSV by adding Sino-Vietnamese readings to column 2."""
+    if not input_csv.exists():
+        raise typer.BadParameter(f"Input CSV not found: {input_csv}")
+
+    pairs = _parse_two_col_cjk_csv(input_csv)
+    sv_lookup = get_sino_vietnamese_lookup()
+    sv_prefix_re = re.compile(r"^\([A-ZÀ-Ỹ\s]+\)\s+")
+
+    export_rows: list[ExportRow] = []
+    for word, definition in pairs:
+        clean_def = " ".join(definition.split())
+        sv = sv_lookup.lookup_word(word, pinyin_hint=clean_def)
+        if sv and not sv_prefix_re.match(clean_def):
+            enriched_def = f"({sv}) {clean_def}"
+        else:
+            enriched_def = clean_def
+        export_rows.append(
+            ExportRow(
+                word=word,
+                definition=enriched_def,
+                reading="",
+                level="",
+                level_rank=0,
+                term_type="word",
+                total_frequency=1,
+                doc_count=1,
+                raw_definition=enriched_def,
+            )
+        )
+
+    if shuffle:
+        random.Random(seed).shuffle(export_rows)
+
+    effective_shard_size = shard_size if shard_size > 0 else None
+    exporter = HeaderlessCsvExporter()
+    count = exporter.export(
+        export_rows,
+        output,
+        columns=("word", "definition"),
+        shard_size=effective_shard_size,
+        bom=bom,
+    )
+
+    if effective_shard_size is not None:
+        shard_dir, prefix = resolve_shard_target(output)
+        shards = (count + effective_shard_size - 1) // effective_shard_size if count else 0
+        console.print(
+            f"[bold green]Enriched {count} rows[/bold green] across {shards} shard(s) in {shard_dir}/{prefix}_*.csv"
+        )
+    else:
+        console.print(f"[bold green]Enriched {count} rows[/bold green] to {output}")
+
+    if delete_input and count > 0:
+        input_csv.unlink()
+        console.print(f"Deleted original file: {input_csv}")
 
 
 @app.command()

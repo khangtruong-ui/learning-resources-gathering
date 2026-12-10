@@ -18,6 +18,7 @@ from vocab_gatherer.languages.japanese.jlpt import (
 )
 from vocab_gatherer.languages.japanese.romaji import kana_to_romaji
 from vocab_gatherer.languages.japanese.tokenizer import JapaneseExtractor
+from vocab_gatherer.shared.sino_vietnamese import get_sino_vietnamese_lookup
 
 
 class JapaneseProcessor(LanguageProcessor):
@@ -104,16 +105,29 @@ class JapaneseProcessor(LanguageProcessor):
             metadata={},
         )
 
-    def format_definition(self, entry: LexiconEntry, include_reading: bool = True) -> str:
-        """Include [reading] prefix only when term contains kanji and differs from reading."""
+    def format_definition(
+        self,
+        entry: LexiconEntry,
+        include_reading: bool = True,
+        include_sino_vietnamese: bool = True,
+    ) -> str:
+        """Format [reading] and/or (SINO VN) prefixes before the English glosses."""
+        parts: list[str] = []
+        term_has_kanji = has_kanji(entry.term)
         if (
             include_reading
             and entry.reading
-            and has_kanji(entry.term)
+            and term_has_kanji
             and entry.reading != entry.term
         ):
-            return f"[{entry.reading}] {entry.definition}"
-        return entry.definition
+            parts.append(f"[{entry.reading}]")
+        if include_sino_vietnamese and term_has_kanji:
+            sv = get_sino_vietnamese_lookup().lookup_word(entry.term)
+            if sv:
+                parts.append(f"({sv})")
+        if entry.definition:
+            parts.append(entry.definition)
+        return " ".join(parts)
 
     def supported_export_columns(self) -> tuple[str, ...]:
         return (
@@ -124,6 +138,7 @@ class JapaneseProcessor(LanguageProcessor):
             "romaji",
             "kanji",
             "kana",
+            "sino_vn",
             "level",
             "type",
             "freq",
@@ -133,18 +148,26 @@ class JapaneseProcessor(LanguageProcessor):
         return {
             "default": ("word", "definition"),
             "romaji": ("romaji", "kanji", "meaning"),
+            "romaji-vn": ("romaji", "kanji", "sino_vn", "meaning"),
             "romaji-only": ("romaji", "meaning"),
             "romaji-kana": ("romaji", "kana", "kanji", "meaning"),
         }
 
     def extra_export_fields(self, entry: LexiconEntry) -> dict[str, str]:
-        kana = entry.reading or (entry.term if not has_kanji(entry.term) else "")
+        term_has_kanji = has_kanji(entry.term)
+        kana = entry.reading or (entry.term if not term_has_kanji else "")
         romaji = kana_to_romaji(kana) if kana else ""
-        kanji = entry.term if has_kanji(entry.term) else ""
+        kanji = entry.term if term_has_kanji else ""
+        sino_vn = (
+            get_sino_vietnamese_lookup().lookup_word(entry.term)
+            if term_has_kanji
+            else ""
+        )
         return {
             "romaji": romaji,
             "kanji": kanji,
             "kana": kana,
+            "sino_vn": sino_vn,
         }
 
     def is_likely_proper_name_burst(self, word: str) -> bool:

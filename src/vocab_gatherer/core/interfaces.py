@@ -55,7 +55,12 @@ class LanguageProcessor(ABC):
     def lookup_and_classify(self, term: str, reading: str = "") -> LexiconEntry:
         """Return dictionary definition and proficiency classification for a term."""
 
-    def format_definition(self, entry: LexiconEntry, include_reading: bool = True) -> str:
+    def format_definition(
+        self,
+        entry: LexiconEntry,
+        include_reading: bool = True,
+        include_sino_vietnamese: bool = False,
+    ) -> str:
         """Format a LexiconEntry definition string for export."""
         if include_reading and entry.reading and entry.reading != entry.term:
             return f"[{entry.reading}] {entry.definition}"
